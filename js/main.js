@@ -128,6 +128,51 @@ async function tryFetchDirectoryListing() {
   }
 }
 
+async function tryFetchGitHubPagesDirectory() {
+  try {
+    const host = window.location.hostname.toLowerCase();
+    if (!host.endsWith('.github.io')) return null;
+
+    const owner = host.slice(0, -'.github.io'.length);
+    const segments = window.location.pathname.split('/').filter(Boolean);
+    const repo = segments[0] || host;
+    if (!owner || !repo) return null;
+
+    const apiUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/portraits`;
+    const res = await fetch(apiUrl, {
+      cache: 'no-store',
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (!res.ok) return null;
+
+    const entries = await res.json();
+    if (!Array.isArray(entries)) return null;
+
+    const items = entries
+      .filter((entry) => entry && entry.type === 'file' && IMAGE_EXT_RE.test(entry.name || ''))
+      .map((entry) => ({
+        name: entry.name,
+        url: `./portraits/${encodeURIComponent(entry.name)}`,
+        isSample: entry.name === SAMPLE_FILENAME,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'th'));
+
+    return normalizeManifest({ portraits: items });
+  } catch {
+    return null;
+  }
+}
+
+async function fetchLiveFallbackManifest() {
+  const dirManifest = await tryFetchDirectoryListing();
+  if (dirManifest) return dirManifest;
+
+  const ghManifest = await tryFetchGitHubPagesDirectory();
+  if (ghManifest) return ghManifest;
+
+  return null;
+}
+
 async function fetchPortraitsManifest() {
   const host = window.location.hostname;
   const isLocal =
@@ -137,17 +182,24 @@ async function fetchPortraitsManifest() {
     host === '' ||
     /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(host);
 
-  const jsonCandidates = isLocal
-    ? ['./api/portraits', './portraits/portraits.json']
-    : ['./portraits/portraits.json', './api/portraits'];
+  if (isLocal) {
+    const apiManifest = await tryFetchJsonManifest('./api/portraits');
+    if (apiManifest) return apiManifest;
 
-  for (const url of jsonCandidates) {
-    const manifest = await tryFetchJsonManifest(url);
-    if (manifest) return manifest;
+    const dirManifest = await tryFetchDirectoryListing();
+    if (dirManifest) return dirManifest;
+
+    const staticManifest = await tryFetchJsonManifest('./portraits/portraits.json');
+    if (staticManifest) return staticManifest;
+  } else {
+    for (const url of ['./portraits/portraits.json', './api/portraits']) {
+      const manifest = await tryFetchJsonManifest(url);
+      if (manifest) return manifest;
+    }
+
+    const liveManifest = await fetchLiveFallbackManifest();
+    if (liveManifest) return liveManifest;
   }
-
-  const dirManifest = await tryFetchDirectoryListing();
-  if (dirManifest) return dirManifest;
 
   return {
     hasUserPortraits: false,
@@ -232,11 +284,9 @@ class AppController {
     requestAnimationFrame((t) => this.frame(t));
   }
 
-  async refreshPortraitList(loadActive = false) {
-    const data = await fetchPortraitsManifest();
-    this.portraitList = data.portraits || [];
-
+  renderPortraitSelectOptions() {
     const select = document.getElementById('select-portrait');
+    if (!select) return;
     select.innerHTML = '';
 
     this.portraitList.forEach((item, idx) => {
@@ -259,26 +309,28 @@ class AppController {
       this.portraitIndex = 0;
     }
     select.value = String(this.portraitIndex);
+  }
+
+  async refreshPortraitList(loadActive = false) {
+    const data = await fetchPortraitsManifest();
+    this.portraitList = data.portraits || [];
+    this.renderPortraitSelectOptions();
+
+    if (this.localOverrideItem) return;
 
     if (loadActive || !this.currentPortraitSource) {
       await this.loadPortraitByIndex(this.portraitIndex);
     }
   }
 
-  async loadPortraitByIndex(index) {
-    if (!this.portraitList.length) {
-      console.warn('No portrait entries available; using fallback.');
-      this.currentPortraitSource = createFallbackPortraitCanvas();
-      this.loadedPortraitName = '';
-      return;
-    }
-
-    const total = this.portraitList.length;
-    const startIdx = ((index % total) + total) % total;
+  async tryLoadFirstValid(list, startIndex = 0) {
+    if (!list.length) return false;
+    const total = list.length;
+    const startIdx = ((startIndex % total) + total) % total;
 
     for (let offset = 0; offset < total; offset++) {
       const idx = (startIdx + offset) % total;
-      const item = this.portraitList[idx];
+      const item = list[idx];
       try {
         const sep = item.url.includes('?') ? '&' : '?';
         this.currentPortraitSource = await loadImage(`${item.url}${sep}t=${Date.now()}`);
@@ -288,9 +340,27 @@ class AppController {
         if (select && !this.localOverrideItem) {
           select.value = String(idx);
         }
-        return;
+        return true;
       } catch {
         // Try next available portrait in manifest
+      }
+    }
+    return false;
+  }
+
+  async loadPortraitByIndex(index) {
+    if (await this.tryLoadFirstValid(this.portraitList, index)) {
+      return;
+    }
+
+    // If cached/static portraits.json is stale after replacing files, try live discovery
+    const liveManifest = await fetchLiveFallbackManifest();
+    if (liveManifest && Array.isArray(liveManifest.portraits) && liveManifest.portraits.length) {
+      this.portraitList = liveManifest.portraits;
+      this.portraitIndex = 0;
+      this.renderPortraitSelectOptions();
+      if (await this.tryLoadFirstValid(this.portraitList, 0)) {
+        return;
       }
     }
 
