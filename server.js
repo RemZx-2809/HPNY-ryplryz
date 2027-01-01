@@ -1,10 +1,13 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { exec } = require('child_process');
 
 const ROOT_DIR = __dirname;
 const PORTRAITS_DIR = path.join(ROOT_DIR, 'portraits');
+const MANIFEST_PATH = path.join(PORTRAITS_DIR, 'portraits.json');
 const DEFAULT_PORT = Number(process.env.PORT) || 3000;
+const SHOULD_OPEN_BROWSER = process.argv.includes('--open');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -44,14 +47,42 @@ function listPortraits() {
   const userFiles = imageFiles.filter((name) => name !== SAMPLE_FILENAME);
   const activeFiles = userFiles.length > 0 ? userFiles : imageFiles;
 
-  return {
+  const payload = {
     hasUserPortraits: userFiles.length > 0,
     portraits: activeFiles.map((name) => ({
       name,
-      url: `/portraits/${encodeURIComponent(name)}`,
+      url: `./portraits/${encodeURIComponent(name)}`,
       isSample: name === SAMPLE_FILENAME,
     })),
   };
+
+  syncManifestFile(payload);
+  return payload;
+}
+
+function syncManifestFile(payload) {
+  try {
+    const nextJson = JSON.stringify(payload, null, 2) + '\n';
+    let prevJson = '';
+    if (fs.existsSync(MANIFEST_PATH)) {
+      prevJson = fs.readFileSync(MANIFEST_PATH, 'utf8');
+    }
+    if (prevJson !== nextJson) {
+      fs.writeFileSync(MANIFEST_PATH, nextJson, 'utf8');
+    }
+  } catch {
+    // Ignore write errors on read-only environments
+  }
+}
+
+function openBrowser(url) {
+  if (process.platform === 'win32') {
+    exec(`start "" "${url}"`);
+  } else if (process.platform === 'darwin') {
+    exec(`open "${url}"`);
+  } else {
+    exec(`xdg-open "${url}"`);
+  }
 }
 
 function sendJson(res, statusCode, payload) {
@@ -161,6 +192,9 @@ function startServer(port, attempt = 0) {
     );
     console.log('   Press Ctrl+C to stop.');
     console.log('');
+    if (SHOULD_OPEN_BROWSER) {
+      openBrowser(`http://localhost:${port}`);
+    }
   });
 }
 

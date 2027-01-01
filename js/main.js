@@ -2,13 +2,13 @@ import { sampleSourceToTargets } from './imageSampler.js';
 import { generateHappyNewYearCanvas, generateFlowerCanvas } from './sceneGenerators.js';
 import { ParticleShowEngine, PHASES } from './particleSystem.js';
 
-const STORAGE_KEY = 'hpny_particle_portrait_settings_v4';
+const STORAGE_KEY = 'hpny_particle_portrait_settings_v5';
 
 const DEFAULT_CONFIG = {
   cellSize: 6,
-  threshold: 22,
-  contrast: 1.08,
-  vignetteStrength: 0.20,
+  threshold: 16,
+  contrast: 1.15,
+  vignetteStrength: 0.15,
   invert: false,
   phrase: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
   charMode: 'random',
@@ -41,31 +41,120 @@ function saveConfig(cfg) {
 function loadImage(url) {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (!url.startsWith('data:')) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error(`Failed to load image: ${url}`));
     img.src = url;
   });
 }
 
-async function fetchPortraitsManifest() {
-  try {
-    const res = await fetch('/api/portraits', { cache: 'no-store' });
-    if (!res.ok) throw new Error('API unavailable');
-    const data = await res.json();
-    if (Array.isArray(data.portraits) && data.portraits.length > 0) {
-      return data;
-    }
-  } catch {
-    // Fallback when running via plain static server
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
+const SAMPLE_FILENAME = 'sample-portrait.jpg';
+
+function normalizePortraitItem(item) {
+  if (!item || !item.url) return null;
+  let url = String(item.url);
+  if (url.startsWith('/portraits/')) {
+    url = `.${url}`;
   }
+  const name = item.name || decodeURIComponent(url.split('/').pop() || 'portrait');
+  return {
+    name,
+    url,
+    isSample: Boolean(item.isSample) || name === SAMPLE_FILENAME,
+  };
+}
+
+function normalizeManifest(data) {
+  if (!data || !Array.isArray(data.portraits)) return null;
+  const list = data.portraits.map(normalizePortraitItem).filter(Boolean);
+  if (!list.length) return null;
+  const userList = list.filter((p) => !p.isSample);
+  const active = userList.length > 0 ? userList : list;
+  return {
+    hasUserPortraits: userList.length > 0,
+    portraits: active,
+  };
+}
+
+async function tryFetchJsonManifest(url) {
+  try {
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return normalizeManifest(data);
+  } catch {
+    return null;
+  }
+}
+
+async function tryFetchDirectoryListing() {
+  try {
+    const res = await fetch('./portraits/', { cache: 'no-store' });
+    if (!res.ok) return null;
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('text/html')) return null;
+
+    const html = await res.text();
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const seen = new Set();
+    const items = [];
+
+    for (const anchor of doc.querySelectorAll('a[href]')) {
+      const rawHref = (anchor.getAttribute('href') || '').split('?')[0].split('#')[0];
+      const filePart = rawHref.replace(/\/+$/, '').split('/').pop();
+      if (!filePart || !IMAGE_EXT_RE.test(filePart)) continue;
+      let decodedName;
+      try {
+        decodedName = decodeURIComponent(filePart);
+      } catch {
+        decodedName = filePart;
+      }
+      if (seen.has(decodedName)) continue;
+      seen.add(decodedName);
+      items.push({
+        name: decodedName,
+        url: `./portraits/${encodeURIComponent(decodedName)}`,
+        isSample: decodedName === SAMPLE_FILENAME,
+      });
+    }
+
+    items.sort((a, b) => a.name.localeCompare(b.name, 'th'));
+    return normalizeManifest({ portraits: items });
+  } catch {
+    return null;
+  }
+}
+
+async function fetchPortraitsManifest() {
+  const host = window.location.hostname;
+  const isLocal =
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '[::1]' ||
+    host === '' ||
+    /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(host);
+
+  const jsonCandidates = isLocal
+    ? ['./api/portraits', './portraits/portraits.json']
+    : ['./portraits/portraits.json', './api/portraits'];
+
+  for (const url of jsonCandidates) {
+    const manifest = await tryFetchJsonManifest(url);
+    if (manifest) return manifest;
+  }
+
+  const dirManifest = await tryFetchDirectoryListing();
+  if (dirManifest) return dirManifest;
 
   return {
     hasUserPortraits: false,
     portraits: [
       {
-        name: 'sample-portrait.jpg',
-        url: './portraits/sample-portrait.jpg',
+        name: SAMPLE_FILENAME,
+        url: `./portraits/${SAMPLE_FILENAME}`,
         isSample: true,
       },
     ],
@@ -178,27 +267,36 @@ class AppController {
 
   async loadPortraitByIndex(index) {
     if (!this.portraitList.length) {
+      console.warn('No portrait entries available; using fallback.');
       this.currentPortraitSource = createFallbackPortraitCanvas();
       this.loadedPortraitName = '';
       return;
     }
 
-    this.portraitIndex =
-      ((index % this.portraitList.length) + this.portraitList.length) % this.portraitList.length;
-    const item = this.portraitList[this.portraitIndex];
-    const select = document.getElementById('select-portrait');
-    if (select && !this.localOverrideItem) {
-      select.value = String(this.portraitIndex);
+    const total = this.portraitList.length;
+    const startIdx = ((index % total) + total) % total;
+
+    for (let offset = 0; offset < total; offset++) {
+      const idx = (startIdx + offset) % total;
+      const item = this.portraitList[idx];
+      try {
+        const sep = item.url.includes('?') ? '&' : '?';
+        this.currentPortraitSource = await loadImage(`${item.url}${sep}t=${Date.now()}`);
+        this.portraitIndex = idx;
+        this.loadedPortraitName = item.name;
+        const select = document.getElementById('select-portrait');
+        if (select && !this.localOverrideItem) {
+          select.value = String(idx);
+        }
+        return;
+      } catch {
+        // Try next available portrait in manifest
+      }
     }
 
-    try {
-      const sep = item.url.includes('?') ? '&' : '?';
-      this.currentPortraitSource = await loadImage(`${item.url}${sep}t=${Date.now()}`);
-      this.loadedPortraitName = item.name;
-    } catch {
-      this.currentPortraitSource = createFallbackPortraitCanvas();
-      this.loadedPortraitName = '';
-    }
+    console.warn('Failed to load portraits from portraits/; using fallback.');
+    this.currentPortraitSource = createFallbackPortraitCanvas();
+    this.loadedPortraitName = '';
   }
 
   rebuildProceduralScenes() {

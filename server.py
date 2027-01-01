@@ -2,13 +2,16 @@ import json
 import mimetypes
 import os
 import sys
+import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote
 
 ROOT_DIR = Path(__file__).resolve().parent
 PORTRAITS_DIR = ROOT_DIR / "portraits"
+MANIFEST_PATH = PORTRAITS_DIR / "portraits.json"
 DEFAULT_PORT = int(os.environ.get("PORT", "3000"))
+SHOULD_OPEN_BROWSER = "--open" in sys.argv[1:]
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
 SAMPLE_FILENAME = "sample-portrait.jpg"
 
@@ -29,17 +32,29 @@ def list_portraits() -> dict:
     )
     user_files = [name for name in files if name != SAMPLE_FILENAME]
     active_files = user_files if user_files else files
-    return {
+    payload = {
         "hasUserPortraits": len(user_files) > 0,
         "portraits": [
             {
                 "name": name,
-                "url": f"/portraits/{quote(name)}",
+                "url": f"./portraits/{quote(name)}",
                 "isSample": name == SAMPLE_FILENAME,
             }
             for name in active_files
         ],
     }
+    sync_manifest_file(payload)
+    return payload
+
+
+def sync_manifest_file(payload: dict) -> None:
+    try:
+        next_json = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        prev_json = MANIFEST_PATH.read_text(encoding="utf-8") if MANIFEST_PATH.exists() else ""
+        if prev_json != next_json:
+            MANIFEST_PATH.write_text(next_json, encoding="utf-8")
+    except OSError:
+        pass
 
 
 class PortraitRequestHandler(SimpleHTTPRequestHandler):
@@ -97,6 +112,9 @@ def main() -> None:
     print(f"\n  Serving Happy New Year Text-Particle Portrait at http://localhost:{port}")
     print(f"  Portraits folder: {PORTRAITS_DIR}")
     print(f"  Images detected: {len(info['portraits'])}\n")
+
+    if SHOULD_OPEN_BROWSER:
+        webbrowser.open(f"http://localhost:{port}")
 
     try:
         server.serve_forever()

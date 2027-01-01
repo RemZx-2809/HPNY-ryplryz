@@ -888,7 +888,7 @@ export class ParticleShowEngine {
       this.renderRockets(ctx);
     }
 
-    const fontSize = Math.max(6.5, this.cellSize + 1.4);
+    const fontSize = Math.max(7, this.cellSize * 1.38);
     ctx.font = `700 ${fontSize.toFixed(1)}px "Consolas", "Courier New", "Noto Sans Thai", monospace`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';

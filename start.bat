@@ -6,15 +6,13 @@ echo Starting Happy New Year Text-Particle Portrait server...
 
 where node >nul 2>nul
 if %errorlevel%==0 (
-    start "" "http://localhost:3000"
-    node server.js
+    node server.js --open
     goto :eof
 )
 
 where python >nul 2>nul
 if %errorlevel%==0 (
-    start "" "http://localhost:3000"
-    python server.py
+    python server.py --open
     goto :eof
 )
 

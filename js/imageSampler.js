@@ -63,11 +63,11 @@ function resolveColor(r, g, b, lum, contrast, colorMode) {
     return { r: v, g: v, b: Math.min(255, v + 8) };
   }
 
-  // 'photo-color': preserves full natural RGB hue while applying brightness/contrast curve
-  // so brighter areas are lighter/more luminous and dark areas remain deep.
-  const ratio = L > 0.005 ? shapedL / L : 1;
-  // Gentle highlight lift at very bright areas so highlights feel luminous
-  const lift = Math.pow(shapedL, 2.2) * 24;
+  // 'photo-color': preserves natural RGB hue while lifting midtones to compensate
+  // for sparse text-character coverage on a pure black background.
+  const boostedL = L > 0 ? Math.pow(L, 0.72 / Math.max(0.35, contrast)) : 0;
+  const ratio = L > 0.005 ? boostedL / L : 1;
+  const lift = Math.pow(boostedL, 2.0) * 20;
   return {
     r: Math.min(255, Math.max(0, Math.round(r * ratio + lift))),
     g: Math.min(255, Math.max(0, Math.round(g * ratio + lift))),
